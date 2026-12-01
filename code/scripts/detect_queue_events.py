@@ -59,6 +59,9 @@ Writes to results/queue_events/, as <S> = part16, part14-18 or all:
     <S>_events.csv                  one row per event
     <S>_event_positions.csv         cyclists inside or near (and the trigger) per event,
                                     with their local x, y
+    <S>_event_xy.csv                event_id, object_id, x, y: the same cyclists, x = 0
+                                    on the start line (positive behind it), y = 0 at
+                                    the start line's bottom end
     <S>_discharges.csv              one row per discharge
     <S>_discharge_queues.csv        per discharge: its queue members and their snapshot position
     <S>_discharge_passes.csv        per discharge, queue member and line: the pass time
@@ -73,7 +76,7 @@ from matplotlib.lines import Line2D
 from matplotlib.widgets import Button, CheckButtons, RadioButtons
 
 from its.analysis.discharge import discharge_events
-from its.analysis.start_stop import TimeIndex, start_stop_events
+from its.analysis.start_stop import TimeIndex, event_xy, start_stop_events
 from its.crossings import load_crossing_lines, load_source
 from its.config import (
     BICYCLE, CROSSING_LAYER, CROSSING_LINES, DISCHARGE_MAX_LAG, EVERY_STOP,
@@ -386,6 +389,7 @@ def main():
     many = len(parts) > 1
     events.to_csv(f"{stem}_events.csv", index=False)
     positions.to_csv(f"{stem}_event_positions.csv", index=False)
+    event_xy(events, positions, crossings).to_csv(f"{stem}_event_xy.csv", index=False)
 
     used = ", ".join(f"#{cid} (area {f['area']})" for cid, f in sorted(frames.items()))
     print(f"{label}: {len(events)} events for crossing(s) {used} (maps from {MAPS_DIR})")
@@ -395,7 +399,7 @@ def main():
         if not many:                      # the full list is too long for a range
             print(events[["event_id", "type", "crossing_id", "trigger_track", "snapshot_time",
                           "n_inside", "n_near"]].to_string(index=False))
-    print(f"Wrote {stem}_events.csv and _event_positions.csv")
+    print(f"Wrote {stem}_events.csv, _event_positions.csv and _event_xy.csv")
 
     if "discharge" in args.types:
         lines = load_crossing_lines(CROSSING_LAYER, args.lines)

@@ -91,6 +91,50 @@ def local_frame(area, forward) -> LocalFrame:
                       float(py.max() - py.min()))
 
 
+def start_line_frame(start_line, forward) -> LocalFrame:
+    """
+    Frame on the start line itself: x = 0 on the start line (positive
+    behind it, into the waiting area), y = 0 at the start line's bottom
+    end, i.e. the bottom side of the crossing band. Axes as in
+    local_frame(); width and depth are the band's width W (along y) and 0.
+    """
+    f = np.asarray(forward, float) / np.linalg.norm(forward)
+    x_axis = -f
+    y_axis = np.array([-x_axis[1], x_axis[0]])
+    ends = np.asarray(start_line.coords)[:, :2]
+    origin = ends[np.argmin(ends @ y_axis)]
+    return LocalFrame(origin, x_axis, y_axis, 0.0, float(start_line.length))
+
+
+EVENT_XY_COLUMNS = ["event_id", "object_id", "x", "y"]
+
+
+def event_xy(events, positions, crossings) -> pd.DataFrame:
+    """
+    One row per cyclist in each event's snapshot (the rows of
+    `positions`): event_id, object_id (track_id) and its x, y in metres
+    in the event's crossing's start_line_frame().
+
+    events     the events table (event_id, crossing_id)
+    positions  the event positions table (event_id, track_id, utm_x, utm_y)
+    crossings  [{"crossing_id", "start_line", "end_line"}] in METRIC_CRS
+    """
+    frames = {c["crossing_id"]: start_line_frame(c["start_line"],
+                                                 forward_normal(c["start_line"], c["end_line"]))
+              for c in crossings}
+    crossing_of = events.set_index("event_id")["crossing_id"]
+    pos = positions.assign(crossing_id=positions["event_id"].map(crossing_of).to_numpy())
+    out = []
+    for cid, grp in pos.groupby("crossing_id", sort=False):
+        x, y = frames[int(cid)].to_local(grp["utm_x"], grp["utm_y"])
+        out.append(pd.DataFrame({"event_id": grp["event_id"].to_numpy(),
+                                 "object_id": grp["track_id"].to_numpy(), "x": x, "y": y},
+                                index=grp.index))
+    if not out:
+        return pd.DataFrame(columns=EVENT_XY_COLUMNS)
+    return pd.concat(out).sort_index().reset_index(drop=True)[EVENT_XY_COLUMNS]
+
+
 # --------------------------------------------------
 # DETECTORS  (each returns rows with type, area, crossing_id,
 #             trigger_track, event_time, snapshot_time)
