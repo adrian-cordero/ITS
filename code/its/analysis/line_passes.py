@@ -14,7 +14,7 @@ Positions (utm_x, utm_y) and lines are in METRIC_CRS.
 import numpy as np
 import pandas as pd
 
-_COLUMNS = ["track_id", "time", "direction", "x", "y"]
+_COLUMNS = ["track_id", "time", "direction", "x", "y", "utm_x", "utm_y"]
 
 
 def _cross(ax, ay, bx, by):
@@ -63,8 +63,10 @@ def line_passes(df: pd.DataFrame, line, normal) -> pd.DataFrame:
         "track_id": tid[i],
         "time": t[i] + f * (t[i + 1] - t[i]),
         "direction": direction,
-        "x": p0x[i] + f * sx[i],
-        "y": p0y[i] + f * sy[i],
+        "x": 0,
+        "y": 0,
+        "utm_x": p0x[i] + f * sx[i],
+        "utm_y": p0y[i] + f * sy[i],
     })
     return out.sort_values("time", kind="stable").reset_index(drop=True)
 

@@ -44,7 +44,7 @@ QUEUE_COLUMNS = ["discharge_id", "track_id", "queue_position", "x", "y", "utm_x"
                  "speed"]
 _NO_POSITIONS = pd.DataFrame(columns=["track_id", "status", "x", "y", "utm_x", "utm_y", "speed"])
 PASS_COLUMNS = ["discharge_id", "crossing_id", "track_id", "queue_position", "line_index",
-                "line_role", "time", "time_since_release", "x", "y"]
+                "line_role", "time", "time_since_release", "x", "y", "utm_x", "utm_y"]
 
 
 def match_reference_stops(events, max_lag):
@@ -100,13 +100,16 @@ def first_passes(df, crossing_lines, crossing_id, tracks):
     return pd.concat(out, ignore_index=True)
 
 
-def discharge_events(df, events, positions, crossing_lines, stop_speed, max_lag):
+def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, max_lag):
     """
     df              cyclist rows: track_id, timestamp, utm_x, utm_y (METRIC_CRS)
     events          snapshot events with types "start" and "stop"
                     (its.analysis.start_stop.start_stop_events)
     positions       their snapshot positions
     crossing_lines  its.crossings.load_crossing_lines(): crossing_id, role, index, geometry
+    frames          the third return value of start_stop_events:
+                    {crossing_id: {"frame": LocalFrame, ...}}. Pass x, y are
+                    expressed in the same local frame as the queue's x, y.
 
     Returns (discharges, queues, passes) with DISCHARGE_COLUMNS, QUEUE_COLUMNS
     and PASS_COLUMNS. n_lines is N, the number of lines between start and end.
@@ -159,7 +162,9 @@ def discharge_events(df, events, positions, crossing_lines, stop_speed, max_lag)
         p = ap[ap["track_id"].isin(q["track_id"]) & (ap["time"] > stop_time)]
         p = p.sort_values("time").drop_duplicates(["track_id", "line_index"])
         p = p.merge(q[["track_id", "queue_position"]], on="track_id")
+        x, y = frames[cid]["frame"].to_local(p["utm_x"], p["utm_y"])
         p = p.assign(discharge_id=row["discharge_id"], crossing_id=cid,
+                     x=x, y=y,
                      time_since_release=p["time"] - release)
         passes.append(p)
         row["n_reached_start"] = int((p["line_index"] == 0).sum())

@@ -404,7 +404,7 @@ def main():
     if "discharge" in args.types:
         lines = load_crossing_lines(CROSSING_LAYER, args.lines)
         lines = lines[lines["crossing_id"].isin(frames)]
-        discharges, queues, passes = discharge_events(df, events, positions, lines, args.stop_speed,
+        discharges, queues, passes = discharge_events(df, events, positions, lines, frames, args.stop_speed,
                                               args.max_lag)
         discharges.insert(1, "part", part_of(df, discharges["release_time"]))
         discharges.to_csv(f"{stem}_discharges.csv", index=False)
