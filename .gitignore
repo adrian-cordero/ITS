@@ -17,3 +17,8 @@ code/scripts/scratch/
 
 # define_crossings.py backups of edge_picks.csv
 data/maps/edge_picks_backups/
+
+# combined files (build_combined.py): built from the part files in a few
+# seconds, and the bicycle file is over GitHub's 100 MB limit
+data/parquet/tumdot_muc_*.parquet
+!data/parquet/tumdot_muc_part_*.parquet

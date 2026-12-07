@@ -1,4 +1,17 @@
-"""Load TUMDOT-MUC trajectory parts and put them in the plotting CRS."""
+"""
+Load TUMDOT-MUC trajectory parts and put them in the plotting CRS.
+
+Positions and motion always come out cleaned and derived (its.kinematics),
+never as the dataset's raw values:
+  translation_x/y   with out-and-back tracking glitches repaired
+  velocity_x/y,     derived from those positions, not the dataset's columns
+  acceleration_x/y
+BICYCLE_FILE stores them like that (build_combined.py). When the loaders
+read the part files instead, they do the same over the complete tracks
+they loaded (all parts of the request together).
+"""
+
+import json
 
 import numpy as np
 import pandas as pd
@@ -8,6 +21,9 @@ from pyproj import Transformer
 
 from its.config import (
     ACCEL_LONG_MIN_SPEED,
+    GLITCH_MAX_DURATION,
+    KINEMATICS_WINDOW,
+    MAX_STEP_SPEED,
     BICYCLE,
     BICYCLE_COLUMNS,
     BICYCLE_FILE,
@@ -18,6 +34,7 @@ from its.config import (
     UTM_OFFSET_X,
     UTM_OFFSET_Y,
 )
+from its.kinematics import KINEMATIC_COLUMNS, clean_positions, derive_kinematics
 
 _transformer = Transformer.from_crs(
     f"EPSG:{TRAJECTORY_CRS}", f"EPSG:{PLOT_CRS}", always_xy=True
@@ -46,7 +63,8 @@ def add_metric_coordinates(df: pd.DataFrame) -> pd.DataFrame:
 
 def add_kinematics(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Add columns from velocity_x/y and acceleration_x/y (map axes, m/s, m/s²):
+    Add columns from velocity_x/y and acceleration_x/y (map axes, m/s, m/s²;
+    derived from the positions, see its.kinematics):
       speed       |v|, m/s
       accel       |a|, m/s² (always >= 0: doesn't tell speeding up from braking)
       accel_long  a along the direction of travel, m/s²: + speeding up,
@@ -70,6 +88,50 @@ def _from_bicycle_file(categories, columns) -> bool:
             and BICYCLE_FILE.exists())
 
 
+_REBUILD = "rebuild it with code/scripts/build_combined.py --overwrite"
+
+
+def check_combined_file(path, kinematics=True):
+    """
+    Make sure a combined file has its positions cleaned with the current
+    MAX_STEP_SPEED / GLITCH_MAX_DURATION and (kinematics=True) its velocity /
+    acceleration derived with the current KINEMATICS_WINDOW; otherwise stop
+    with what to run.
+    """
+    meta = pq.read_schema(path).metadata or {}
+    built = json.loads(meta.get(b"its_combined", b"{}"))
+    cleaning = built.get("position_cleaning")
+    if cleaning is None:
+        raise SystemExit(f"{path.name} holds the dataset's raw positions, not the cleaned "
+                         f"ones: {_REBUILD}")
+    if not (np.isclose(cleaning["max_step_speed"], MAX_STEP_SPEED)
+            and np.isclose(cleaning["max_duration_s"], GLITCH_MAX_DURATION)):
+        raise SystemExit(f"{path.name} was cleaned with MAX_STEP_SPEED = "
+                         f"{cleaning['max_step_speed']:g}, GLITCH_MAX_DURATION = "
+                         f"{cleaning['max_duration_s']:g}; config.py says {MAX_STEP_SPEED:g}, "
+                         f"{GLITCH_MAX_DURATION:g}: {_REBUILD}")
+    if not kinematics:
+        return
+    info = built.get("kinematics")
+    if info is None:
+        raise SystemExit(f"{path.name} holds the dataset's velocity / acceleration, not the ones "
+                         f"derived from the positions: {_REBUILD}")
+    if not np.isclose(info["window_s"], KINEMATICS_WINDOW):
+        raise SystemExit(f"{path.name} was built with KINEMATICS_WINDOW = {info['window_s']:g} s, "
+                         f"config.py says {KINEMATICS_WINDOW:g} s: rebuild it with "
+                         "code/scripts/build_combined.py --overwrite")
+
+
+def _clean_and_derive(df, columns):
+    """Rows read from part files: repair the positions, then derive the
+    velocity / acceleration from them if they were asked for."""
+    clean_positions(df)
+    wanted = set(KINEMATIC_COLUMNS) & set(df.columns)
+    if wanted and (columns is None or wanted & set(columns)):
+        derive_kinematics(df)
+    return df
+
+
 def load_combined(path, parts=None, categories=None, columns=None) -> pd.DataFrame:
     """
     Rows of a combined file (code/scripts/build_combined.py), sorted by
@@ -80,6 +142,8 @@ def load_combined(path, parts=None, categories=None, columns=None) -> pd.DataFra
     columns     only these columns (None: all in the file)
     """
     dataset = ds.dataset(path)
+    check_combined_file(path, kinematics=bool(
+        set(KINEMATIC_COLUMNS) & set(columns if columns is not None else dataset.schema.names)))
     if columns is not None:
         columns = list(dict.fromkeys(
             [*columns, "timestamp", "category", "track_id",
@@ -104,7 +168,7 @@ def load_bicycles(parts=None, columns=None) -> pd.DataFrame:
     return load_combined(BICYCLE_FILE, parts, columns=columns or list(BICYCLE_COLUMNS))
 
 
-def load_part(part: int, categories=None, columns=None) -> pd.DataFrame:
+def load_part(part: int, categories=None, columns=None, _process=True) -> pd.DataFrame:
     """
     Load one trajectory part, sorted by timestamp, with `x`/`y` added.
 
@@ -112,7 +176,9 @@ def load_part(part: int, categories=None, columns=None) -> pd.DataFrame:
     columns     only read these columns (translation_x/y are always read)
 
     Cyclist-only requests are read from BICYCLE_FILE when it exists and
-    has the columns; everything else from the part's own file.
+    has the columns; everything else from the part's own file, with the
+    positions cleaned and velocity / acceleration derived over the tracks
+    of this part only (load_parts does it over all the parts it loads).
     """
     if columns is not None:
         columns = list(dict.fromkeys(
@@ -128,6 +194,8 @@ def load_part(part: int, categories=None, columns=None) -> pd.DataFrame:
         df = df[df["category"].isin(categories)]
 
     df = df.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    if _process:
+        _clean_and_derive(df, columns)
     return add_plot_coordinates(df)
 
 
@@ -171,8 +239,10 @@ def load_parts(parts, categories=None, columns=None) -> pd.DataFrame:
             [*columns, "timestamp", "category", "track_id", "translation_x", "translation_y"]))
     if _from_bicycle_file(categories, columns):
         return load_bicycles(parts, columns)
-    frames = [load_part(p, categories, columns).assign(part=p) for p in parts]
-    return pd.concat(frames, ignore_index=True)       # parts follow each other in time
+    frames = [load_part(p, categories, columns, _process=False).assign(part=p) for p in parts]
+    df = pd.concat(frames, ignore_index=True)        # parts follow each other in time
+    _clean_and_derive(df, columns)                   # over whole tracks, across part boundaries
+    return add_plot_coordinates(df)                  # again: from the cleaned positions
 
 
 def part_of(df: pd.DataFrame, times):

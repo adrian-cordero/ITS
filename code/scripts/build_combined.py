@@ -16,6 +16,16 @@ defaults rebuild BICYCLE_FILE, the file load_part() reads cyclists from.
 
 An existing file is never replaced unless you pass --overwrite.
 The chosen categories and columns are stored in the file's metadata.
+
+translation_x/y are stored cleaned: out-and-back tracking glitches
+(steps faster than MAX_STEP_SPEED that come back within
+GLITCH_MAX_DURATION) are repaired over each complete track, across the
+part boundaries. velocity_x/y and acceleration_x/y are not copied from the
+parts: they are derived from those cleaned positions (its.kinematics,
+window KINEMATICS_WINDOW). How is stored in the metadata, and the loaders
+refuse a file built with other settings. This needs all chosen rows in memory at once
+(fine for the cyclists, about 3 million rows; a lot for --categories all).
+velocity_z and acceleration_z, if chosen, are copied from the parts as they are.
 """
 
 import argparse
@@ -30,6 +40,7 @@ import pyarrow.parquet as pq
 
 from its.config import (BICYCLE, BICYCLE_COLUMNS, BICYCLE_FILE, CATEGORY_NAMES, N_PARTS,
                         PARQUET_DIR)
+from its.kinematics import KINEMATIC_COLUMNS, clean_positions, derive_kinematics
 from its.trajectories import parquet_path
 
 # Compact integer types; the floats stay float64 (lossless, and float32
@@ -59,26 +70,61 @@ def default_output(categories, columns):
     return PARQUET_DIR / f"tumdot_muc_{name}.parquet"
 
 
+def read_parts(categories, columns):
+    """Yield (part, table) for every part: the chosen categories and columns plus `part`."""
+    for part in range(1, N_PARTS + 1):     # numeric order = time order
+        t = pq.read_table(parquet_path(part), columns=list(columns))
+        t = t.filter(pc.is_in(t["category"], pa.array(sorted(categories), t["category"].type)))
+        if t.num_rows and pc.max(t["track_id"]).as_py() >= 2**31:
+            raise SystemExit(f"part {part}: track_id too large for int32")
+        t = t.append_column("part", pa.array(np.full(t.num_rows, part, dtype="int8")))
+        print(f"part {part}: {t.num_rows} rows")
+        yield part, t
+
+
+def cleaned_and_derived(tables, columns):
+    """
+    All parts in one table, over complete tracks: translation_x/y cleaned
+    and, if among `columns`, velocity / acceleration derived from them.
+    Returns (tables, {"position_cleaning": ..., "kinematics": ...}).
+    """
+    t = pa.concat_tables([t for _, t in tables])
+    df = t.to_pandas()
+    clean_positions(df)
+    changed = ["translation_x", "translation_y"]
+    c = df.attrs["position_cleaning"]
+    print(f"positions: {c['jumps']} steps faster than {c['max_step_speed']:g} m/s; "
+          f"{c['glitches_repaired']} glitches repaired ({c['samples_repaired']} samples), "
+          f"{c['jumps_kept']} jumps kept (the derivatives split the track there)")
+    meta = {"position_cleaning": c}
+    if set(KINEMATIC_COLUMNS) & set(columns):
+        derive_kinematics(df)
+        changed += [k for k in KINEMATIC_COLUMNS if k in columns]
+        meta["kinematics"] = info = df.attrs["kinematics"]
+        print(f"velocity / acceleration derived from the positions: Savitzky-Golay, "
+              f"{info['window_s']:g} s window ({info['window_samples']} samples)")
+    for col in changed:
+        t = t.set_column(t.schema.get_field_index(col), col, pa.array(df[col].to_numpy()))
+    return [(None, t)], meta
+
+
 def build(output: Path, categories, columns):
     tmp = output.with_suffix(".tmp")
-    meta = {METADATA_KEY: json.dumps({"categories": sorted(categories),
-                                      "columns": list(columns)}).encode()}
+    info = {"categories": sorted(categories), "columns": list(columns)}
+    tables = read_parts(categories, columns)
+    tables, derived = cleaned_and_derived(tables, columns)
+    info.update(derived)
+    meta = {METADATA_KEY: json.dumps(info).encode()}
     schema = writer = None
     n_rows = 0
     try:
-        for part in range(1, N_PARTS + 1):     # numeric order = time order
-            t = pq.read_table(parquet_path(part), columns=list(columns))
-            t = t.filter(pc.is_in(t["category"], pa.array(sorted(categories), t["category"].type)))
-            if t.num_rows and pc.max(t["track_id"]).as_py() >= 2**31:
-                raise SystemExit(f"part {part}: track_id too large for int32")
-            t = t.append_column("part", pa.array(np.full(t.num_rows, part, dtype="int8")))
+        for _part, t in tables:
             if schema is None:
                 schema = pa.schema([pa.field(f.name, _SMALL_TYPES.get(f.name, f.type))
                                     for f in t.schema], metadata=meta)
                 writer = pq.ParquetWriter(tmp, schema, compression="zstd", compression_level=9)
             writer.write_table(t.cast(schema), row_group_size=250_000)
             n_rows += t.num_rows
-            print(f"part {part}: {t.num_rows} rows")
     except BaseException:
         if writer is not None:
             writer.close()

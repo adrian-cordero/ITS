@@ -53,7 +53,7 @@ The viewer has two panels and a table:
 Menus: the crossing being analysed (or up / down keys) and the event type
 (start-line crossings or stops; discharges are not shown yet). Previous / Next buttons (or left / right
 keys after clicking the window) step through that crossing's events.
-"Show" switches the waiting areas (waiting_areas.gpkg), the crossing
+"Show" switches the waiting areas (new_waiting_areas.gpkg), the crossing
 areas (crossing_areas.gpkg) and the lines across them (as many as in
 animate.py) on and off on both panels.
 
@@ -74,8 +74,9 @@ Writes to results/queue_events/, as <S> = part16, part14-18 or all:
 
 Positions, queues and passes also carry each cyclist's speed (m/s), accel
 (|a|, m/s²) and accel_long (m/s² along the direction of travel: + speeding
-up, - braking; empty below ACCEL_LONG_MIN_SPEED), from the dataset's
-velocity and acceleration (its.trajectories.add_kinematics). For passes
+up, - braking; empty below ACCEL_LONG_MIN_SPEED), from the velocity and
+acceleration derived from the positions (its.kinematics, its.trajectories.
+add_kinematics). The stop rule (--stop-speed) uses the same speed. For passes
 they are interpolated at the moment of the pass.
 """
 

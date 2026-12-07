@@ -59,7 +59,7 @@ Each Parquet file holds one part of the TUMDOT-MUC trajectory export (about 500k
 
 The 22 parts are consecutive 600 s slices of one recording (part 1 starts at −313 s, part 22 ends at 12 881 s), and track IDs carry on across them: a road user near the end of a part usually continues in the next one.
 
-**Bicycle file.** `tumdot_muc_bicycles.parquet` holds the cyclists of all 22 parts in one file (3.2 M rows, 56 MB): sorted by time, with a `part` column, and only the columns in `BICYCLE_COLUMNS` (`config.py`). `load_part()` reads cyclist-only requests from it automatically, and everything else from the part files, which stay the original data. `load_bicycles()` reads several parts, or the whole recording, in one go. To keep another column, add it to `BICYCLE_COLUMNS` and rebuild:
+**Bicycle file.** `tumdot_muc_bicycles.parquet` holds the cyclists of all 22 parts in one file (3.2 M rows, about 137 MB): sorted by time, with a `part` column, and only the columns in `BICYCLE_COLUMNS` (`config.py`). Its `translation_x/y` have short tracking glitches repaired (`MAX_STEP_SPEED`, `GLITCH_MAX_DURATION`), and its `velocity_x/y` and `acceleration_x/y` are derived from those positions (`its/kinematics.py`, window `KINEMATICS_WINDOW`), not copied from the dataset. `load_part()` reads cyclist-only requests from it automatically, and everything else from the part files, which stay the original data. `load_bicycles()` reads several parts, or the whole recording, in one go. It is **not in the repo** (it's over GitHub's 100 MB limit): after cloning, and after changing `BICYCLE_COLUMNS`, `KINEMATICS_WINDOW`, `MAX_STEP_SPEED` or `GLITCH_MAX_DURATION`, build it from the part files (about 15 s; add `--overwrite` to replace an existing one):
 
 ```bash
 python code/scripts/build_combined.py
@@ -147,7 +147,7 @@ Every script with `--part` runs on the whole recording by default; `--part 16` o
 python code/scripts/animate.py
 python code/scripts/animate.py --speed 4 --margin 25      # 4x real time; --full = all trajectories
 python code/scripts/animate.py --part 3 --categories 1 3 --layers waiting_areas system
-python code/scripts/animate.py --no-graph --satellite
+python code/scripts/animate.py --satellite
 python code/scripts/animate.py --save frame.png --frame 500     # still image, no window
 
 # Crossing areas: add/edit/delete crossings, then rebuild with another width without re-picking
@@ -163,7 +163,7 @@ python code/scripts/detect_occupancy.py
 
 # Cyclists inside the waiting areas over time (checkboxes pick the areas)
 python code/scripts/plot_occupancy.py
-python code/scripts/plot_occupancy.py --areas 0 1 4
+python code/scripts/plot_occupancy.py --areas 0 1 3
 
 # Queue events in a crossing's start waiting area: start-line passes ("start"), cyclists
 # stopping ("stop") and queues released over the crossing's lines ("discharge")
@@ -174,7 +174,6 @@ python code/scripts/detect_queue_events.py --types discharge --max-lag 90 --line
 
 # Discharge viewer (reads the CSVs above): queue & paths, time–distance, start-line headways
 python code/scripts/view_discharges.py
-python code/scripts/view_discharges.py --kind all       # also rolling-start discharges
 
 # One part, then only queues of 4+ cyclists
 python code/scripts/detect_queue_events.py --part 16
@@ -208,7 +207,7 @@ In the animation window, use the time slider and the Play/Pause button; − / + 
 
    `clear` (or `--reset` on the command line) first saves the current picks as `data/maps/edge_picks_backups/edge_picks_backup_<date>-<time>.csv` (git-ignored), a new file each time. To undo, copy that file over `edge_picks.csv` and run `define_crossings.py --rebuild`.
 2. **Build.** Both edges get length **W**, centred on their original midpoints. W is the crossing's own width if you gave it one (`w <#> <W>`); otherwise it's the default (`--width`, or `CROSSING_WIDTH` in `config.py`). The end edge is turned parallel to the start edge, and the crossing is the four-sided band between them. **L** is the distance between the two edges. The original areas aren't changed.
-3. **Save.** The crossings go into `data/maps/crossing_areas.gpkg` (`CROSSINGS_DIR` in `config.py`), which you can open in QGIS. It has two layers: `crossing_areas` (the bands) and `crossing_edges` (the start/end lines). The picks are saved in `data/maps/edge_picks.csv`. If `MAPS_DIR` points elsewhere, the waiting-areas file the crossings were picked on is copied into `data/maps/` too, since picks refer to its polygons by row number. Commit these files so teammates get the same crossings. Use `--rebuild --width 4` to rebuild without picking again. The new default width only changes crossings that don't have their own.
+3. **Save.** The crossings go into `data/maps/crossing_areas.gpkg` (`CROSSINGS_DIR` in `config.py`), which you can open in QGIS. It has two layers: `crossing_areas` (the bands) and `crossing_edges` (the start/end lines). The picks are saved in `data/maps/edge_picks.csv`. If `MAPS_DIR` points elsewhere, the waiting-areas file the crossings were picked on is copied into `data/maps/` too, since picks refer to its polygons by their `id` field. Commit these files so teammates get the same crossings. Use `--rebuild --width 4` to rebuild without picking again. The new default width only changes crossings that don't have their own.
 
 `animate.py` draws each crossing's start and end edge, plus **N** lines in between. The lines split L into N + 1 equal parts, and each line has length W. N is the crossing's own number if you gave it one (`n <#> <N>` in the menu); otherwise it's the default (`CROSSING_LINES` in `config.py`, or `--lines N` on `animate.py`).
 

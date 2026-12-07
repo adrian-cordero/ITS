@@ -16,7 +16,7 @@ START_COLOR = CROSSING_LINE_STYLES["start"]["color"]
 END_COLOR = CROSSING_LINE_STYLES["end"]["color"]
 MID_STYLE = dict(color=CROSSING_LINE_STYLES["line"]["color"], linewidth=0.8)
 
-# map layers the viewers can switch on and off: waiting_areas.gpkg and the
+# map layers the viewers can switch on and off: new_waiting_areas.gpkg and the
 # crossing bands of crossing_areas.gpkg
 LAYER_STYLE = {
     "waiting areas":  dict(facecolor="orange", edgecolor="darkorange", linestyle="-"),

@@ -68,6 +68,25 @@ BICYCLE_COLUMNS = ("timestamp", "category", "track_id",
                    "translation_x", "translation_y", "velocity_x", "velocity_y",
                    "acceleration_x", "acceleration_y")
 
+# Velocity and acceleration are derived from the positions (its/kinematics.py),
+# not taken from the dataset: velocity_x/y and acceleration_x/y in BICYCLE_FILE
+# hold the derived values, and the loaders derive them the same way when they
+# read the part files. KINEMATICS_WINDOW is the time (s) the smoothed
+# derivatives are fitted over (2 s = 25 samples at 12.5 Hz): longer is
+# smoother but blurs quick changes. After changing it, rebuild BICYCLE_FILE
+# (build_combined.py --overwrite) and re-run the detection.
+KINEMATICS_WINDOW = 2.0
+
+# Position glitches (its/kinematics.py clean_positions). A step between two
+# samples faster than MAX_STEP_SPEED (m/s; 12 m/s = 43 km/h, above 99.9 % of
+# the cyclists' steps) is a tracking jump. If the track comes back within
+# GLITCH_MAX_DURATION (s), the samples in between are replaced by a straight
+# line; a jump that doesn't come back splits the track for the derivatives.
+# BICYCLE_FILE stores the cleaned translation_x/y, and the loaders clean the
+# part files the same way. After changing either, rebuild BICYCLE_FILE.
+MAX_STEP_SPEED = 12.0
+GLITCH_MAX_DURATION = 1.0
+
 # Columns add_kinematics() needs, and the ones it adds (in the analysis outputs).
 KINEMATIC_SOURCE_COLUMNS = ("velocity_x", "velocity_y", "acceleration_x", "acceleration_y")
 KINEMATIC_COLUMNS = ("speed", "accel", "accel_long")
@@ -222,7 +241,7 @@ DISCHARGE_MAX_START_DELAY = 30.0
 # view_discharges.py only shows discharges with at least this many cyclists
 # in the queue (n_queue); 1 shows them all. --min-bikes and the viewer's
 # "min bikes" box change it; the CSVs always keep every discharge.
-DISCHARGE_MIN_BIKES = 1
+DISCHARGE_MIN_BIKES = 2
 
 # Metres around the waiting area shown on the intersection view of the photos.
 SNAPSHOT_CONTEXT = 40.0

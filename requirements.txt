@@ -8,3 +8,4 @@ pyproj
 matplotlib
 mplcursors
 contextily       # only for --satellite
+scipy
