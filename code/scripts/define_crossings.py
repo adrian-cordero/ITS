@@ -44,7 +44,7 @@ Saves, in CROSSINGS_DIR (default data/maps/, so they are shared with git):
     <layer file>, e.g. new_waiting_areas.gpkg
                                     a copy of the polygons the crossings were picked
                                     on, when MAPS_DIR is another folder (picks refer
-                                    to the polygons by row number, so both must match)
+                                    to the polygons by their id, so both must match)
 """
 
 import argparse

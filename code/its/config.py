@@ -49,7 +49,7 @@ PARQUET_DIR = _setting("PARQUET_DIR", DATA_DIR / "parquet")
 MAPS_DIR = _setting("MAPS_DIR", DATA_DIR / "maps")
 # The crossings (define_crossings.py) are always saved and read here, in the
 # repo, so teammates get them with git. The layer they were picked on is
-# copied here too, since picks refer to its polygons by row number.
+# copied here too, since picks refer to its polygons by their id field.
 CROSSINGS_DIR = _setting("CROSSINGS_DIR", REPO_ROOT / "data" / "maps")
 RESULTS_DIR = REPO_ROOT / "results"
 OCCUPANCY_RESULTS_DIR = RESULTS_DIR / "occupancy"         # detect_occupancy.py
@@ -63,9 +63,16 @@ N_PARTS = 22   # tumdot_muc_part_1 ... tumdot_muc_part_22
 BICYCLE_FILE = PARQUET_DIR / "tumdot_muc_bicycles.parquet"
 
 # Columns kept in BICYCLE_FILE. Add one here and rerun build_combined.py
-# when the analysis needs it (e.g. dimension_x, acceleration_x).
+# --overwrite when the analysis needs it (e.g. dimension_x).
 BICYCLE_COLUMNS = ("timestamp", "category", "track_id",
-                   "translation_x", "translation_y", "velocity_x", "velocity_y")
+                   "translation_x", "translation_y", "velocity_x", "velocity_y",
+                   "acceleration_x", "acceleration_y")
+
+# Columns add_kinematics() needs, and the ones it adds (in the analysis outputs).
+KINEMATIC_SOURCE_COLUMNS = ("velocity_x", "velocity_y", "acceleration_x", "acceleration_y")
+KINEMATIC_COLUMNS = ("speed", "accel", "accel_long")
+# Below this speed (m/s) the direction of travel is unclear: accel_long is left empty.
+ACCEL_LONG_MIN_SPEED = 0.1
 
 # --------------------------------------------------
 # COORDINATES
@@ -124,8 +131,13 @@ BASEMAP_RELATION_TYPES = ("street",)
 #   where       (optional) pandas query string to keep only some rows
 #   tag         (optional) substring that must appear in `other_tags`
 #               (OSM layers), e.g. '"bicycle"=>"designated"'
+#   id_field    (optional) attribute that numbers the polygons 0..n-1. The
+#               rows are sorted by it, so polygon k is the one with id k,
+#               whatever the order in the file. Without it, polygon k is
+#               row k of the file.
 PROJECT_LAYERS = {
-    "waiting_areas":  {"file": "new_waiting_areas.gpkg", "layer": "waiting_areas"},
+    "waiting_areas":  {"file": "new_waiting_areas.gpkg", "layer": "waiting_areas",
+                       "id_field": "id"},
     "merge_areas":    {"file": "merge_areas.gpkg", "layer": "merge_areas"},
     # system.gpkg is labelled EPSG:3857 but its coordinates are lon/lat
     "system":         {"file": "system.gpkg", "layer": "system", "assume_crs": 4326},
@@ -199,6 +211,13 @@ NEAR_DISTANCE = 5.0
 # earlier. The queue is the cyclists inside the area with speed below
 # STOP_SPEED in that stop's snapshot. One discharge per reference stop.
 DISCHARGE_MAX_LAG = 120.0
+
+# A queue member who crosses the start line more than this many seconds
+# after the release (the trigger's start-line crossing) is not part of that
+# discharge: it is removed from the queue, its passes and the counts, and
+# the others' queue positions are renumbered. Such a cyclist usually waited
+# through another cycle.
+DISCHARGE_MAX_START_DELAY = 30.0
 
 # view_discharges.py only shows discharges with at least this many cyclists
 # in the queue (n_queue); 1 shows them all. --min-bikes and the viewer's

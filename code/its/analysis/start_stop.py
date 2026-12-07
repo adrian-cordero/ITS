@@ -48,7 +48,7 @@ from its.config import (
 EVENT_COLUMNS = ["event_id", "type", "area", "crossing_id", "trigger_track", "event_time",
                  "snapshot_time", "n_inside", "n_near", "trigger_inside"]
 POSITION_COLUMNS = ["event_id", "track_id", "status", "x", "y", "distance_to_area",
-                    "utm_x", "utm_y", "speed", "is_trigger"]
+                    "utm_x", "utm_y", "speed", "accel", "accel_long", "is_trigger"]
 
 
 # --------------------------------------------------
@@ -220,6 +220,7 @@ def take_snapshot(here, trigger_track, polygon, stays, frame, near):
         "track_id": snap["track_id"].to_numpy(), "status": status, "x": x, "y": y,
         "distance_to_area": dist[keep], "utm_x": snap["utm_x"].to_numpy(),
         "utm_y": snap["utm_y"].to_numpy(), "speed": snap["speed"].to_numpy(),
+        "accel": snap["accel"].to_numpy(), "accel_long": snap["accel_long"].to_numpy(),
         "is_trigger": is_trigger[keep],
     })
     counts = {"n_inside": int(inside.sum()), "n_near": int(is_near.sum()),
@@ -230,7 +231,8 @@ def take_snapshot(here, trigger_track, polygon, stays, frame, near):
 def start_stop_events(df, crossings, types=SNAPSHOT_EVENT_TYPES, near=NEAR_DISTANCE,
                     stop_speed=STOP_SPEED, stop_duration=STOP_DURATION, every_stop=EVERY_STOP):
     """
-    df         cyclist rows: track_id, timestamp, utm_x, utm_y, speed
+    df         cyclist rows: track_id, timestamp, utm_x, utm_y, speed, accel,
+               accel_long (its.trajectories.add_kinematics)
     crossings  [{"crossing_id", "start_area", "area_polygon", "start_line", "end_line"}]
                in METRIC_CRS. Stops are looked for in each crossing's start area.
 

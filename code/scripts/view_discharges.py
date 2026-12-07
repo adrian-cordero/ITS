@@ -1,10 +1,11 @@
 """
 Discharge viewer: how each stopped queue left its waiting area over the
-crossing's lines. It only reads results; detect them first with
+crossing's lines. Only queue discharges are shown (trigger_kind "queue";
+rolling starts are left out), and of their queue members only those who
+reach the end line (its.analysis.discharge.queue_discharges). It only reads results; detect them first with
 
     python code/scripts/detect_queue_events.py                  # writes the discharge CSVs (all parts)
     python code/scripts/view_discharges.py                  # all parts, queue discharges
-    python code/scripts/view_discharges.py --kind all       # also rolling-start discharges
     python code/scripts/view_discharges.py --min-bikes 4    # queues of 4 or more
 
     python code/scripts/detect_queue_events.py --part 16        # one part
@@ -15,7 +16,7 @@ crossing's lines. It only reads results; detect them first with
 (n_queue >= N; the "min bikes" box changes it in the window).
 
 Reads from results/, as <S> = part16, part14-18 or all:
-    <S>_discharges.csv, _discharge_queues.csv, _discharge_passes.csv
+    <S>_queue_discharges.csv, _queue_discharge_queues.csv, _queue_discharge_passes.csv
     <S>_event_positions.csv   (the other cyclists at the reference stop)
 and the parts' trajectories, for the paths.
 
@@ -33,11 +34,17 @@ Panels, in the order the discharge happens:
     headways        (bottom left) at the start line, in the order the
                     members crossed it: the gap to the one before (the first
                     bar: from the release).
+    elongation      (bottom middle) the members' length along x
+                    (longitudinal) and y (transversal) divided by their
+                    length at the trigger event's snapshot, against time
+                    since the release (its.analysis.elongation). The grey
+                    dotted curve (right axis) is the area of their convex
+                    hull. A member missing from that snapshot is left out of
+                    the base length; the title then says so.
     table           (right) per member: start / end pass time and headway.
 Each member has the same colour in every panel.
 
-Menus: the crossing (or up / down keys), the kind (queue / rolling /
-all) and the smallest queue shown ("min bikes", Enter to apply). Previous / Next (or left / right keys) step through the discharges.
+Menus: the crossing (or up / down keys) and the smallest queue shown ("min bikes", Enter to apply). Previous / Next (or left / right keys) step through the discharges.
 "Show" switches the paths, the lines between start and end and the other
 cyclists on and off.
 """
@@ -50,6 +57,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.widgets import Button, CheckButtons, RadioButtons, TextBox
 
+from its.analysis.elongation import base_lengths, elongation
 from its.analysis.line_passes import forward_normal
 from its.analysis.start_stop import local_frame
 from its.crossings import crossing_length
@@ -62,7 +70,6 @@ from its.viz.events import (
     load_crossings, mid_lines_of,
 )
 
-KINDS = ("queue", "rolling", "all")
 # a member that never reaches the end line: its path is drawn this long after the release
 PATH_AFTER = 20.0
 # the time-distance plot starts at most this long before the release
@@ -83,14 +90,15 @@ def member_colors(n):
 
 def read_results(label, part_arg):
     """The discharge CSVs of one detect_queue_events.py run (label: part16, part14-18, all)."""
-    names = ("discharges", "discharge_queues", "discharge_passes", "event_positions")
+    names = ("queue_discharges", "queue_discharge_queues", "queue_discharge_passes",
+             "event_positions")
     missing = [n for n in names if not (QUEUE_EVENTS_RESULTS_DIR / f"{label}_{n}.csv").exists()]
     if missing:
         raise SystemExit(f"{', '.join(f'{label}_{n}.csv' for n in missing)} not found in "
                          f"{QUEUE_EVENTS_RESULTS_DIR}: run detect_queue_events.py --part {part_arg} first")
     out = [pd.read_csv(QUEUE_EVENTS_RESULTS_DIR / f"{label}_{n}.csv") for n in names]
-    if "part" not in out[0]:
-        raise SystemExit(f"{label}_discharges.csv is from an older version: "
+    if "n_queue_detected" not in out[0]:
+        raise SystemExit(f"{label}_queue_discharges.csv is from an older version: "
                          f"rerun detect_queue_events.py --part {part_arg}")
     return out
 
@@ -104,6 +112,7 @@ class Scene:
         self.passes = {k: g for k, g in passes.groupby("discharge_id")}
         self.no_queue, self.no_passes = queues.iloc[0:0], passes.iloc[0:0]
         self.positions = {k: g for k, g in positions.groupby("event_id")}
+        self.no_positions = positions.iloc[0:0]
 
         used = set(discharges["crossing_id"].astype(int))
         bands = load_bands(CROSSING_LAYER)
@@ -138,7 +147,7 @@ def member_data(scene, d):
     p = scene.passes.get(d["discharge_id"], scene.no_passes)
     c = scene.crossings[d["crossing_id"]]
     end_index = d["n_lines"] + 1
-    colors = member_colors(len(q))
+    colors = member_colors(int(q["queue_position"].max()) if len(q) else 0)   # positions can have gaps
     out = []
     for m in q.sort_values("queue_position").itertuples():
         mp = p[p["track_id"] == m.track_id].sort_values("line_index")
@@ -189,8 +198,8 @@ def draw_queue(ax, scene, d, members):
         if scene.layers["paths"] and len(m["px"]):
             ax.plot(m["px"], m["py"], color=m["color"], linewidth=1.4, alpha=0.8, zorder=5)
             if len(m["passes"]):
-                lx, ly = frame.to_local(m["passes"]["x"], m["passes"]["y"])
-                ax.scatter(lx, ly, s=18, color=m["color"], edgecolor="black", linewidth=0.4,
+                # pass x, y are already in this local frame
+                ax.scatter(m["passes"]["x"], m["passes"]["y"], s=18, color=m["color"], edgecolor="black", linewidth=0.4,
                            zorder=6)
         trig = m["track"] == d["trigger_track"]
         ax.scatter(m["x"], m["y"], s=260 if trig else 130, marker="*" if trig else "o",
@@ -271,17 +280,58 @@ def draw_headways(ax, hw):
     ax.set_title("Start-line headways, in passing order (1st: from the release)", fontsize=10)
 
 
+def draw_elongation(ax, ax_area, scene, d, members):
+    """Bottom middle: elongation of the members against time since the release."""
+    ax.clear()
+    ax_area.clear()
+    snap = scene.positions.get(d["trigger_event_id"], scene.no_positions)
+    base = base_lengths(snap, [m["track"] for m in members])
+    passes = scene.passes.get(d["discharge_id"], scene.no_passes)
+    e = elongation(passes, base)
+    t = e["time"] - d["release_time"]
+
+    ax.axhline(1.0, color="black", linewidth=0.8, linestyle="--", zorder=1)
+    ax.axvline(0, color="tab:red", linewidth=1, linestyle="--", zorder=1)
+    if len(e):
+        ax.plot(t, e["elongation_long"], color="tab:blue", linewidth=1.6, label="longitudinal (x)")
+        ax.plot(t, e["elongation_transv"], color="tab:orange", linewidth=1.6,
+                label="transversal (y)")
+        ax_area.plot(t, e["hull_area"], color="0.5", linewidth=1.2, linestyle=":",
+                     label="hull area")
+        ax.set_xlim(min(t.min(), 0.0) - 0.5, t.max() + 0.5)
+        ax.legend(fontsize=7, loc="upper left")
+    else:
+        ax.text(0.5, 0.5, "fewer than two members between the lines at any time",
+                ha="center", va="center", transform=ax.transAxes, fontsize=9)
+    if len(e) and e[["elongation_long", "elongation_transv"]].isna().all().all():
+        ax.text(0.5, 0.5, "no base length: elongation undefined", ha="center", va="center",
+                transform=ax.transAxes, fontsize=9)
+
+    ax.grid(True, alpha=0.3)
+    ax.set_xlabel("time since release (s)")
+    ax.set_ylabel("elongation (–)")
+    ax_area.yaxis.tick_right()                 # clear() puts a twin axis back on the left
+    ax_area.yaxis.set_label_position("right")
+    ax_area.set_ylabel("hull area (m²)", color="0.4", fontsize=8)
+    ax_area.tick_params(axis="y", colors="0.4", labelsize=7)
+    fmt = lambda v: "–" if not np.isfinite(v) else f"{v:.1f}"
+    title = f"Elongation (base at trigger: x {fmt(base['long'])} m, y {fmt(base['transv'])} m"
+    if base["missing"]:
+        title += f"; {base['missing']} member(s) not in the snapshot"
+    ax.set_title(title + ")", fontsize=9)
+
+
 def table_text(d, members, hw, i, n):
     end_index = d["n_lines"] + 1
     headway = {m["track"]: h for m, h in hw}
     rows = [f"discharge {i + 1} of {n}", "",
             f"part      {d['part']}",
-            f"kind      {d['trigger_kind']}",
             f"trigger   {d['trigger_track']} (event {d['trigger_event_id']})"
-            + ("" if d["trigger_in_queue"] else "\n          rolling start, not queued"),
-            f"skipped   {d['n_skipped_starts']} rolling start(s)",
+            + ("" if d["trigger_reached_end"] else "\n          never reaches the end line"),
+            f"skipped   {d['n_skipped_starts']} start(s) by non-members",
             f"starts    {d['n_start_events']} matched",
-            f"queue     {d['n_queue']}",
+            f"queue     {d['n_queue']} reach the end"
+            + (f" (of {d['n_queue_detected']})" if d["n_queue_detected"] != d["n_queue"] else ""),
             f"reached   start {d['n_reached_start']} · end {d['n_reached_end']}",
             f"lines     N = {d['n_lines']}", "",
             f"{'pos':>3} {'track':>6} {'t_s':>6} {'t_e':>6} {'hw':>5}"]
@@ -306,10 +356,9 @@ def table_text(d, members, hw, i, n):
 
 class DischargeViewer:
 
-    def __init__(self, scene, kind="queue", min_bikes=DISCHARGE_MIN_BIKES):
+    def __init__(self, scene, min_bikes=DISCHARGE_MIN_BIKES):
         self.scene = scene
         self.all = scene.discharges.sort_values("release_time").to_dict("records")
-        self.kind = kind
         self.min_bikes = min_bikes
         self.crossing_labels = {f"#{cid} (area {c['start_area']})": cid
                                 for cid, c in sorted(scene.crossings.items())}
@@ -321,6 +370,8 @@ class DischargeViewer:
         self.ax_queue = self.fig.add_axes([0.04, 0.45, 0.34, 0.46])
         self.ax_td = self.fig.add_axes([0.43, 0.45, 0.31, 0.46])
         self.ax_hw = self.fig.add_axes([0.05, 0.19, 0.33, 0.19])
+        self.ax_el = self.fig.add_axes([0.43, 0.19, 0.31, 0.19])
+        self.ax_area = self.ax_el.twinx()
         self.table_ax = self.fig.add_axes([0.80, 0.17, 0.19, 0.74])
         self.table_ax.axis("off")
 
@@ -335,12 +386,7 @@ class DischargeViewer:
         self.crossing_radio = RadioButtons(crossing_ax, tuple(self.crossing_labels))
         self.crossing_radio.on_clicked(self.set_crossing)
 
-        kind_ax = self.fig.add_axes([0.48, 0.01, 0.10, 0.12])
-        kind_ax.set_title("Kind", fontsize=9, loc="left")
-        self.kind_radio = RadioButtons(kind_ax, KINDS, active=KINDS.index(kind))
-        self.kind_radio.on_clicked(self.set_kind)
-
-        layers_ax = self.fig.add_axes([0.61, 0.01, 0.14, 0.12])
+        layers_ax = self.fig.add_axes([0.48, 0.01, 0.14, 0.12])
         layers_ax.set_title("Show", fontsize=9, loc="left")
         self.layer_checks = CheckButtons(layers_ax, tuple(scene.layers),
                                          tuple(scene.layers.values()))
@@ -361,10 +407,6 @@ class DischargeViewer:
             return
         self.refilter()
 
-    def set_kind(self, kind):
-        self.kind = kind
-        self.refilter()
-
     def set_crossing(self, label):
         self.crossing = self.crossing_labels[label]
         self.refilter()
@@ -375,7 +417,6 @@ class DischargeViewer:
 
     def refilter(self):
         self.items = [d for d in self.all if d["crossing_id"] == self.crossing
-                      and (self.kind == "all" or d["trigger_kind"] == self.kind)
                       and d["n_queue"] >= self.min_bikes]
         self.i = 0
         self.show()
@@ -401,10 +442,9 @@ class DischargeViewer:
         self.table_ax.clear()
         self.table_ax.axis("off")
         if not self.items:
-            for ax in (self.ax_queue, self.ax_td, self.ax_hw):
+            for ax in (self.ax_queue, self.ax_td, self.ax_hw, self.ax_el, self.ax_area):
                 ax.clear()
-            what = "" if self.kind == "all" else f"{self.kind} "
-            self.fig.suptitle(f"No {what}discharges with at least {self.min_bikes} bike(s) "
+            self.fig.suptitle(f"No queue discharges with at least {self.min_bikes} bike(s) "
                               f"for crossing #{self.crossing}")
             self.fig.canvas.draw_idle()
             return
@@ -414,10 +454,10 @@ class DischargeViewer:
         draw_queue(self.ax_queue, self.scene, d, members)
         draw_time_distance(self.ax_td, self.scene, d, members)
         draw_headways(self.ax_hw, hw)
+        draw_elongation(self.ax_el, self.ax_area, self.scene, d, members)
         self.table_ax.text(0, 1, table_text(d, members, hw, self.i, len(self.items)), va="top",
                            family="monospace", fontsize=8)
-        self.fig.suptitle(f"Discharge {d['discharge_id']} · part {d['part']} · "
-                          f"{d['trigger_kind']} · crossing "
+        self.fig.suptitle(f"Discharge {d['discharge_id']} · part {d['part']} · crossing "
                           f"#{d['crossing_id']} (area {d['area']}) · release t = "
                           f"{d['release_time']:.2f} s · {d['n_queue']} in queue", fontsize=11)
         self.fig.canvas.draw_idle()
@@ -437,8 +477,6 @@ def main():
     p.add_argument("--min-bikes", type=int, default=DISCHARGE_MIN_BIKES, metavar="N",
                    help=f"only discharges with at least N cyclists in the queue "
                         f"(default {DISCHARGE_MIN_BIKES}: all)")
-    p.add_argument("--kind", choices=KINDS, default="queue",
-                   help="discharges shown first (default queue; the menu switches)")
     p.add_argument("--categories", type=int, nargs="+", default=[BICYCLE],
                    help="category codes the discharges were detected for (default 3: cyclists)")
     args = p.parse_args()
@@ -450,14 +488,11 @@ def main():
 
     discharges, queues, passes, positions = read_results(label, args.part)
     if discharges.empty:
-        raise SystemExit(f"{label}_discharges.csv has no discharges")
+        raise SystemExit(f"{label}_queue_discharges.csv has no discharges")
     shown = discharges[discharges["n_queue"] >= args.min_bikes]
-    print(f"{label}: {len(discharges)} discharges "
-          f"({(discharges['trigger_kind'] == 'queue').sum()} queue, "
-          f"{(discharges['trigger_kind'] == 'rolling').sum()} rolling); "
-          f"{len(shown)} with at least {args.min_bikes} bike(s) in the queue")
+    print(f"{label}: {len(discharges)} queue discharges; {len(shown)} with at least {args.min_bikes} bike(s) in the queue")
     scene = Scene(parts, args.categories, discharges, queues, passes, positions)
-    viewer = DischargeViewer(scene, args.kind, args.min_bikes)    # keep it alive while the window is open
+    viewer = DischargeViewer(scene, args.min_bikes)    # keep it alive while the window is open
     plt.show()
     del viewer
 

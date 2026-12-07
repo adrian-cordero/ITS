@@ -53,6 +53,23 @@ def single_parts(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return gdf
 
 
+def order_by_id(gdf: gpd.GeoDataFrame, spec: dict) -> gpd.GeoDataFrame:
+    """Sort the rows by the layer's id_field (if it has one), so that row k
+    is the polygon with id k, and number them 0..n-1. Fails when the ids are
+    not exactly 0..n-1, so an edit in QGIS can't silently shift the areas."""
+    field = spec.get("id_field")
+    if field is not None:
+        name = f"{spec['file']}:{spec['layer']}"
+        if field not in gdf:
+            raise ValueError(f"{name} has no '{field}' field (id_field in config.py)")
+        ids = gdf[field]
+        if ids.isna().any() or sorted(ids.astype(int)) != list(range(len(gdf))):
+            raise ValueError(f"'{field}' in {name} must number the polygons 0..{len(gdf) - 1}, "
+                             f"each once; found {sorted(ids.tolist())}")
+        gdf = gdf.assign(**{field: ids.astype(int)}).sort_values(field, kind="stable")
+    return gdf.reset_index(drop=True)
+
+
 def load_layer(spec: dict, maps_dir=MAPS_DIR, crs=PLOT_CRS) -> gpd.GeoDataFrame:
     """Load one layer described by a config.PROJECT_LAYERS entry."""
     gdf = single_parts(gpd.read_file(maps_dir / spec["file"], layer=spec["layer"]))
@@ -69,7 +86,9 @@ def load_layer(spec: dict, maps_dir=MAPS_DIR, crs=PLOT_CRS) -> gpd.GeoDataFrame:
     if crs is not None and gdf.crs is not None and len(gdf):
         gdf = gdf.to_crs(crs)
 
-    return gdf.reset_index(drop=True)
+    if "where" in spec or "tag" in spec:
+        return gdf.reset_index(drop=True)     # a filtered layer is not numbered by id
+    return order_by_id(gdf, spec)
 
 
 def load_project_layers(names=DEFAULT_PROJECT_LAYERS, maps_dir=MAPS_DIR,

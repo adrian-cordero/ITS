@@ -7,6 +7,7 @@ import pyarrow.parquet as pq
 from pyproj import Transformer
 
 from its.config import (
+    ACCEL_LONG_MIN_SPEED,
     BICYCLE,
     BICYCLE_COLUMNS,
     BICYCLE_FILE,
@@ -40,6 +41,25 @@ def add_metric_coordinates(df: pd.DataFrame) -> pd.DataFrame:
     """Add columns `utm_x`, `utm_y`: the position in METRIC_CRS (UTM 32N, true metres)."""
     df["utm_x"] = UTM_OFFSET_X + df["translation_x"].to_numpy()
     df["utm_y"] = UTM_OFFSET_Y + df["translation_y"].to_numpy()
+    return df
+
+
+def add_kinematics(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add columns from velocity_x/y and acceleration_x/y (map axes, m/s, m/s²):
+      speed       |v|, m/s
+      accel       |a|, m/s² (always >= 0: doesn't tell speeding up from braking)
+      accel_long  a along the direction of travel, m/s²: + speeding up,
+                  - braking; empty where speed < ACCEL_LONG_MIN_SPEED
+    """
+    vx, vy = df["velocity_x"].to_numpy(), df["velocity_y"].to_numpy()
+    ax, ay = df["acceleration_x"].to_numpy(), df["acceleration_y"].to_numpy()
+    speed = np.hypot(vx, vy)
+    df["speed"] = speed
+    df["accel"] = np.hypot(ax, ay)
+    moving = speed >= ACCEL_LONG_MIN_SPEED
+    with np.errstate(divide="ignore", invalid="ignore"):
+        df["accel_long"] = np.where(moving, (ax * vx + ay * vy) / speed, np.nan)
     return df
 
 

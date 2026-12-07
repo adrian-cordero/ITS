@@ -22,7 +22,9 @@ Event types:
               start event is matched to its reference stop: the latest stop
               of the same crossing at or before it, at most --max-lag s
               earlier. The queue is the cyclists inside with speed below
-              --stop-speed in that stop's snapshot. One discharge per
+              --stop-speed in that stop's snapshot, without the members
+              who cross the start line more than --max-start-delay s
+              after the release (n_removed_late). One discharge per
               reference stop, triggered by the first matched start event
               of a queue member (trigger_kind "queue"; earlier rolling
               starts by others in n_skipped_starts), or by the first
@@ -63,8 +65,18 @@ Writes to results/queue_events/, as <S> = part16, part14-18 or all:
                                     on the start line (positive behind it), y = 0 at
                                     the start line's bottom end
     <S>_discharges.csv              one row per discharge
+    <S>_queue_discharges.csv        the discharges to analyse: trigger_kind "queue" only (no
+                                    rolling starts), counts over the members kept (below)
+    <S>_queue_discharge_queues.csv  their queue members, only those who reach the end line
+    <S>_queue_discharge_passes.csv  those members' passes
     <S>_discharge_queues.csv        per discharge: its queue members and their snapshot position
     <S>_discharge_passes.csv        per discharge, queue member and line: the pass time
+
+Positions, queues and passes also carry each cyclist's speed (m/s), accel
+(|a|, m/s²) and accel_long (m/s² along the direction of travel: + speeding
+up, - braking; empty below ACCEL_LONG_MIN_SPEED), from the dataset's
+velocity and acceleration (its.trajectories.add_kinematics). For passes
+they are interpolated at the moment of the pass.
 """
 
 import argparse
@@ -75,16 +87,16 @@ import numpy as np
 from matplotlib.lines import Line2D
 from matplotlib.widgets import Button, CheckButtons, RadioButtons
 
-from its.analysis.discharge import discharge_events
+from its.analysis.discharge import discharge_events, queue_discharges
 from its.analysis.start_stop import TimeIndex, event_xy, start_stop_events
 from its.crossings import load_crossing_lines, load_source
 from its.config import (
-    BICYCLE, CROSSING_LAYER, CROSSING_LINES, DISCHARGE_MAX_LAG, EVERY_STOP,
+    BICYCLE, CROSSING_LAYER, CROSSING_LINES, DISCHARGE_MAX_LAG, DISCHARGE_MAX_START_DELAY, EVERY_STOP, KINEMATIC_SOURCE_COLUMNS,
     MAPS_DIR, METRIC_CRS, N_PARTS,
     NEAR_DISTANCE, QUEUE_EVENTS_RESULTS_DIR, SNAPSHOT_CONTEXT, SNAPSHOT_EVENT_TYPES, STOP_DURATION, STOP_SPEED,
 )
 from its.maps import load_basemap
-from its.trajectories import add_metric_coordinates, load_parts, parse_parts, part_of, parts_label
+from its.trajectories import add_kinematics, add_metric_coordinates, load_parts, parse_parts, part_of, parts_label
 from its.viz.basemap import draw_basemap
 from its.viz.events import (
     END_COLOR, LAYER_STYLE, MID_STYLE, START_COLOR, draw_local_crossing, draw_shape, free_keys,
@@ -356,6 +368,9 @@ def main():
     p.add_argument("--max-lag", type=float, default=DISCHARGE_MAX_LAG,
                    help=f"longest time from a reference stop to its start event, s "
                         f"(default {DISCHARGE_MAX_LAG:g})")
+    p.add_argument("--max-start-delay", type=float, default=DISCHARGE_MAX_START_DELAY,
+                   help=f"a queue member crossing the start line more than this long after the "
+                        f"release is removed from the queue, s (default {DISCHARGE_MAX_START_DELAY:g})")
     p.add_argument("--lines", type=int, default=CROSSING_LINES,
                    help=f"lines between start and end line for discharges, unless a crossing "
                         f"has its own (default {CROSSING_LINES})")
@@ -373,9 +388,8 @@ def main():
 
     crossings = load_crossings(CROSSING_LAYER, args.crossings)
     df = load_parts(parts, categories=args.categories,
-                    columns=["timestamp", "category", "track_id", "velocity_x", "velocity_y"])
-    df = add_metric_coordinates(df)
-    df["speed"] = np.hypot(df["velocity_x"], df["velocity_y"])
+                    columns=["timestamp", "category", "track_id", *KINEMATIC_SOURCE_COLUMNS])
+    df = add_kinematics(add_metric_coordinates(df))
 
     types = set(args.types) | ({"start", "stop"} if "discharge" in args.types else set())
     events, positions, frames = start_stop_events(
@@ -405,11 +419,15 @@ def main():
         lines = load_crossing_lines(CROSSING_LAYER, args.lines)
         lines = lines[lines["crossing_id"].isin(frames)]
         discharges, queues, passes = discharge_events(df, events, positions, lines, frames, args.stop_speed,
-                                              args.max_lag)
+                                              args.max_lag, args.max_start_delay)
         discharges.insert(1, "part", part_of(df, discharges["release_time"]))
         discharges.to_csv(f"{stem}_discharges.csv", index=False)
         queues.to_csv(f"{stem}_discharge_queues.csv", index=False)
         passes.to_csv(f"{stem}_discharge_passes.csv", index=False)
+        qd, qq, qp = queue_discharges(discharges, queues, passes)
+        qd.to_csv(f"{stem}_queue_discharges.csv", index=False)
+        qq.to_csv(f"{stem}_queue_discharge_queues.csv", index=False)
+        qp.to_csv(f"{stem}_queue_discharge_passes.csv", index=False)
         print(f"{len(discharges)} discharges (reference stop at most {args.max_lag:g} s "
               f"before the start event):")
         if len(discharges) and many:
@@ -418,7 +436,13 @@ def main():
             print(discharges["n_queue"].value_counts().sort_index().to_string())
         elif len(discharges):
             print(discharges.drop(columns=["area", "stop_time"]).to_string(index=False))
-        print(f"Wrote {stem}_discharges.csv, _discharge_queues.csv and _discharge_passes.csv "
+        print(f"{discharges['n_removed_late'].sum()} queue members removed: they cross the start "
+              f"line more than {args.max_start_delay:g} s after the release")
+        print(f"{len(qd)} queue discharges; {(qd['n_queue_detected'] - qd['n_queue']).sum()} "
+              f"of {qd['n_queue_detected'].sum()} queue members left out (never reach the end line)")
+        print(f"Wrote {stem}_discharges.csv, _discharge_queues.csv, _discharge_passes.csv and "
+              f"the queue-only _queue_discharges.csv, _queue_discharge_queues.csv, "
+              f"_queue_discharge_passes.csv "
               f"(view them with view_discharges.py --part {args.part})")
 
     if not len(events) or not args.view:

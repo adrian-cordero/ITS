@@ -21,16 +21,17 @@ def _cross(ax, ay, bx, by):
     return ax * by - ay * bx
 
 
-def line_passes(df: pd.DataFrame, line, normal) -> pd.DataFrame:
+def line_passes(df: pd.DataFrame, line, normal, values=()) -> pd.DataFrame:
     """
     Every time a track crosses the segment `line`.
 
     df      rows with columns track_id, timestamp, utm_x, utm_y
     line    shapely LineString with two points
     normal  (dx, dy): the "forward" direction
+    values  other columns of df (e.g. speed) to interpolate at the pass
 
     Returns columns track_id, time, direction (+1 forward / -1 backward),
-    x, y (the crossing point), sorted by time.
+    x, y (the crossing point) and `values`, sorted by time.
     """
     d = df.sort_values(["track_id", "timestamp"], kind="stable")
     tid = d["track_id"].to_numpy()
@@ -53,7 +54,7 @@ def line_passes(df: pd.DataFrame, line, normal) -> pd.DataFrame:
     # 0 < s_frac <= 1: a point exactly on the line counts once, not twice
     hit = same & (denom != 0) & (s_frac > 0) & (s_frac <= 1) & (l_frac >= 0) & (l_frac <= 1)
     if not hit.any():
-        return pd.DataFrame(columns=_COLUMNS)
+        return pd.DataFrame(columns=[*_COLUMNS, *values])
 
     i = np.flatnonzero(hit)
     f = s_frac[i]
@@ -68,6 +69,9 @@ def line_passes(df: pd.DataFrame, line, normal) -> pd.DataFrame:
         "utm_x": p0x[i] + f * sx[i],
         "utm_y": p0y[i] + f * sy[i],
     })
+    for col in values:
+        v = d[col].to_numpy(dtype=float)
+        out[col] = v[i] + f * (v[i + 1] - v[i])
     return out.sort_values("time", kind="stable").reset_index(drop=True)
 
 

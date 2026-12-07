@@ -42,7 +42,7 @@ from its.config import (
     EDGE_PICKS_FILE, MAPS_DIR,
     METRIC_CRS, PROJECT_LAYERS,
 )
-from its.maps import single_parts
+from its.maps import order_by_id, single_parts
 
 # --------------------------------------------------
 # EDGES
@@ -218,11 +218,12 @@ def next_crossing_id(picks: dict) -> int:
 
 
 def load_source(layer: str, maps_dir=MAPS_DIR) -> gpd.GeoDataFrame:
-    """The original layer in METRIC_CRS; its file CRS is kept in .attrs['file_crs']."""
+    """The original layer in METRIC_CRS; its file CRS is kept in .attrs['file_crs'].
+    Row k is area k: the polygon with id k if the layer has an id_field."""
     spec = PROJECT_LAYERS[layer]
     gdf = single_parts(gpd.read_file(maps_dir / spec["file"], layer=spec["layer"]))
     file_crs = gdf.crs
-    gdf = gdf.to_crs(METRIC_CRS).reset_index(drop=True)
+    gdf = order_by_id(gdf.to_crs(METRIC_CRS), spec)
     gdf.attrs["file_crs"] = file_crs
     return gdf
 

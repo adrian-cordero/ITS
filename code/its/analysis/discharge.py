@@ -15,7 +15,10 @@ Naming
                      `max_lag` s earlier
     queue            the cyclists inside the area with speed < stop_speed in
                      the reference stop's snapshot; queue_position 1 is the
-                     one closest to the start line (smallest local x)
+                     one closest to the start line (smallest local x).
+                     A member who crosses the start line more than
+                     max_start_delay s after the release is removed
+                     (n_removed_late) and the positions are renumbered
     discharge        one queue, one per reference stop. Of the start events
                      matched to that stop (n_start_events), the trigger is
                      the first one by a queue member: trigger_kind "queue".
@@ -26,25 +29,33 @@ Naming
                      n_skipped_starts 0. Both kinds are kept and numbered
                      together in time order.
     discharge pass   a queue member's first forward pass of a line after the
-                     reference stop's snapshot
+                     reference stop's snapshot, with speed, accel and
+                     accel_long interpolated at the moment of the pass
 
 A cyclist can be in several queues (it was still waiting when a later
 stop happened); its passes are then listed under each discharge.
+
+queue_discharges() keeps the queue discharges and, of their members, only
+those who reach the end line: the tables the analysis and viewer use.
 """
 
 import numpy as np
 import pandas as pd
 
 from its.analysis.line_passes import forward_normal, line_passes
+from its.config import DISCHARGE_MAX_START_DELAY
 
 DISCHARGE_COLUMNS = ["discharge_id", "crossing_id", "area", "n_lines", "stop_event_id", "trigger_event_id",
                      "trigger_track", "trigger_kind", "trigger_in_queue", "n_skipped_starts", "stop_time", "release_time",
-                     "n_start_events", "n_queue", "n_reached_start", "n_reached_end"]
+                     "n_start_events", "n_queue", "n_removed_late", "n_reached_start", "n_reached_end"]
+KINEMATICS = ["speed", "accel", "accel_long"]      # its.trajectories.add_kinematics
 QUEUE_COLUMNS = ["discharge_id", "track_id", "queue_position", "x", "y", "utm_x", "utm_y",
-                 "speed"]
-_NO_POSITIONS = pd.DataFrame(columns=["track_id", "status", "x", "y", "utm_x", "utm_y", "speed"])
+                 *KINEMATICS]
+_NO_POSITIONS = pd.DataFrame(columns=["track_id", "status", "x", "y", "utm_x", "utm_y",
+                                      *KINEMATICS])
 PASS_COLUMNS = ["discharge_id", "crossing_id", "track_id", "queue_position", "line_index",
-                "line_role", "time", "time_since_release", "x", "y", "utm_x", "utm_y"]
+                "line_role", "time", "time_since_release", "x", "y", "utm_x", "utm_y",
+                *KINEMATICS]
 
 
 def match_reference_stops(events, max_lag):
@@ -70,7 +81,8 @@ def match_reference_stops(events, max_lag):
 def queue_members(positions, stop_event_id, stop_speed):
     """
     The queue of one stop event: track_id, queue_position (1 = nearest the
-    start line) and its snapshot position (local x, y, utm_x, utm_y) and speed.
+    start line) and its snapshot position (local x, y, utm_x, utm_y), speed,
+    accel and accel_long.
     `positions` may also be {event_id: that event's positions}.
     """
     if isinstance(positions, dict):
@@ -78,7 +90,7 @@ def queue_members(positions, stop_event_id, stop_speed):
     else:
         p = positions[positions["event_id"] == stop_event_id]
     p = p[(p["status"] == "inside") & (p["speed"] < stop_speed)].sort_values("x")
-    q = p[["track_id", "x", "y", "utm_x", "utm_y", "speed"]].reset_index(drop=True)
+    q = p[["track_id", "x", "y", "utm_x", "utm_y", *KINEMATICS]].reset_index(drop=True)
     q.insert(1, "queue_position", np.arange(1, len(q) + 1))
     return q
 
@@ -86,7 +98,8 @@ def queue_members(positions, stop_event_id, stop_speed):
 def first_passes(df, crossing_lines, crossing_id, tracks):
     """
     Every forward pass of `tracks` over each line of one crossing:
-    track_id, time, x, y, line_index, line_role (all passes, not only the first).
+    track_id, time, x, y, speed, accel, accel_long, line_index, line_role
+    (all passes, not only the first).
     """
     lines = crossing_lines[crossing_lines["crossing_id"] == crossing_id].sort_values("index")
     by_role = dict(zip(lines["role"], lines.geometry))
@@ -94,13 +107,14 @@ def first_passes(df, crossing_lines, crossing_id, tracks):
     d = df[df["track_id"].isin(tracks)]
     out = []
     for line in lines.itertuples():
-        c = line_passes(d, line.geometry, normal)
+        c = line_passes(d, line.geometry, normal, values=KINEMATICS)
         c = c[c["direction"] > 0].drop(columns="direction")
         out.append(c.assign(line_index=int(line.index), line_role=line.role))
     return pd.concat(out, ignore_index=True)
 
 
-def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, max_lag):
+def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, max_lag,
+                     max_start_delay=DISCHARGE_MAX_START_DELAY):
     """
     df              cyclist rows: track_id, timestamp, utm_x, utm_y (METRIC_CRS)
     events          snapshot events with types "start" and "stop"
@@ -110,6 +124,8 @@ def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, 
     frames          the third return value of start_stop_events:
                     {crossing_id: {"frame": LocalFrame, ...}}. Pass x, y are
                     expressed in the same local frame as the queue's x, y.
+    max_start_delay queue members whose first start-line pass is more than
+                    this many s after the release are removed from the queue
 
     Returns (discharges, queues, passes) with DISCHARGE_COLUMNS, QUEUE_COLUMNS
     and PASS_COLUMNS. n_lines is N, the number of lines between start and end.
@@ -132,7 +148,6 @@ def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, 
 
     for discharge_id, (trig, stop_id, grp, q, by_queue, n_skipped) in enumerate(found):
         stop = stop_info.loc[stop_id]
-        queue_rows.append(q.assign(discharge_id=discharge_id))
         queues[discharge_id] = (int(trig["crossing_id"]), float(stop["snapshot_time"]),
                                 float(trig["event_time"]), q)
         discharges.append({
@@ -144,7 +159,7 @@ def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, 
             "trigger_in_queue": by_queue,
             "n_skipped_starts": n_skipped if by_queue else 0,
             "stop_time": float(stop["snapshot_time"]), "release_time": float(trig["event_time"]),
-            "n_start_events": len(grp), "n_queue": len(q),
+            "n_start_events": len(grp), "n_queue": len(q), "n_removed_late": 0,
         })
 
     # line passes per crossing, once for every track that is in any of its queues
@@ -158,9 +173,21 @@ def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, 
         ap = all_passes[cid]
         if ap is None or q.empty:
             row["n_reached_start"] = row["n_reached_end"] = 0
+            queue_rows.append(q.assign(discharge_id=row["discharge_id"]))
             continue
         p = ap[ap["track_id"].isin(q["track_id"]) & (ap["time"] > stop_time)]
         p = p.sort_values("time").drop_duplicates(["track_id", "line_index"])
+
+        # members who cross the start line too long after the release: not in this queue
+        start = p[p["line_index"] == 0].set_index("track_id")["time"]
+        late = start.index[start > release + max_start_delay]
+        if len(late):
+            q = q[~q["track_id"].isin(late)].reset_index(drop=True)
+            q["queue_position"] = np.arange(1, len(q) + 1)
+            p = p[~p["track_id"].isin(late)]
+        row["n_queue"], row["n_removed_late"] = len(q), len(late)
+        queue_rows.append(q.assign(discharge_id=row["discharge_id"]))
+
         p = p.merge(q[["track_id", "queue_position"]], on="track_id")
         x, y = frames[cid]["frame"].to_local(p["utm_x"], p["utm_y"])
         p = p.assign(discharge_id=row["discharge_id"], crossing_id=cid,
@@ -177,3 +204,41 @@ def discharge_events(df, events, positions, crossing_lines, frames, stop_speed, 
               .sort_values(["discharge_id", "queue_position", "line_index"]).reset_index(drop=True)
               if passes else pd.DataFrame(columns=PASS_COLUMNS))
     return discharges, queues, passes
+
+
+def queue_discharges(discharges, queues, passes):
+    """
+    The discharges to analyse: queue discharges only (trigger_kind "queue",
+    no rolling starts), and of their queue members only those who reach
+    the end line. A member who never crosses (turns away, waits for the next
+    cycle, or passes outside the band) is left out of all three tables.
+
+    Members keep their queue_position from the reference stop, so the
+    positions can have gaps. In the discharges table n_queue,
+    n_reached_start and n_reached_end count the members kept;
+    n_queue_detected is the queue size before filtering and
+    trigger_reached_end says whether the trigger is still a member.
+    Discharges left without members are kept, with n_queue 0.
+
+    Returns (discharges, queues, passes): the discharges keep all their
+    columns (e.g. part) plus n_queue_detected and trigger_reached_end.
+    """
+    d = discharges[discharges["trigger_kind"] == "queue"].copy()
+    ended = passes.loc[(passes["line_role"] == "end") & passes["discharge_id"].isin(d["discharge_id"]),
+                       ["discharge_id", "track_id"]].drop_duplicates()
+    keep = pd.MultiIndex.from_frame(ended)
+
+    def kept(t):
+        return t[pd.MultiIndex.from_frame(t[["discharge_id", "track_id"]]).isin(keep)]
+
+    q = kept(queues).reset_index(drop=True)
+    p = kept(passes).reset_index(drop=True)
+
+    count = lambda t: d["discharge_id"].map(t.groupby("discharge_id").size()).fillna(0).astype(int)
+    d.insert(d.columns.get_loc("n_queue") + 1, "n_queue_detected", d["n_queue"])
+    d["n_queue"] = count(q)
+    d["n_reached_start"] = count(p[p["line_role"] == "start"])
+    d["n_reached_end"] = count(p[p["line_role"] == "end"])
+    d["trigger_reached_end"] = pd.MultiIndex.from_frame(
+        d[["discharge_id", "trigger_track"]].set_axis(["discharge_id", "track_id"], axis=1)).isin(keep)
+    return d.reset_index(drop=True), q, p

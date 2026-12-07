@@ -6,7 +6,7 @@ Animated playback of the trajectories on the site map.
     python code/scripts/animate.py --categories 2 3              # pedestrians + cyclists
     python code/scripts/animate.py --part 3 --categories 1 2 3
     python code/scripts/animate.py --layers waiting_areas system
-    python code/scripts/animate.py --no-graph --satellite
+    python code/scripts/animate.py --satellite
     python code/scripts/animate.py --save frame.png --frame 500  # still image, no window
     python code/scripts/animate.py --lines 9                     # 9 lines where a crossing has no own N
     python code/scripts/animate.py --margin 25                   # 25 m around the crossings
@@ -45,15 +45,14 @@ from its.config import (
     DEFAULT_PROJECT_LAYERS, MAPS_DIR, N_PARTS, PLOT_CRS, PROJECT_LAYERS,
 )
 from its.maps import load_basemap, load_project_layers
-from its.trajectories import counts_per_time, load_parts, parse_parts, parts_label
+from its.trajectories import load_parts, parse_parts, parts_label
 from its.viz.crossings import draw_crossing_lines
 from its.viz.basemap import (
     add_satellite, draw_basemap, draw_project_layers, set_extent, set_extent_to_areas,
 )
-from its.viz.count_graph import CountGraph
 from its.viz.frames import precompute_frames
 from its.viz.interaction import enable_scroll_zoom
-from its.viz.legends import LiveCategoryCounts, category_legend, layer_legend
+from its.viz.legends import layer_legend
 from its.viz.player import AnimationPlayer
 
 
@@ -80,7 +79,6 @@ def parse_args():
                         f"(default {ANIMATE_MARGIN:g})")
     p.add_argument("--full", action="store_true",
                    help="frame all trajectories instead of the crossings' waiting areas")
-    p.add_argument("--no-graph", action="store_true", help="hide the count-over-time graph")
     p.add_argument("--satellite", action="store_true", help="satellite background (needs internet)")
     p.add_argument("--speed", type=float, default=1.0, metavar="X",
                    help="playback speed as a multiple of real time (default 1; "
@@ -100,17 +98,11 @@ def main():
     df = load_parts(args.part, categories=args.categories,
                     columns=["timestamp", "category", "track_id"])
     frames = precompute_frames(df)
-    counts = None if args.no_graph else counts_per_time(df)
     print(f"{parts_label(args.part)}: {len(df):,} rows, {len(frames):,} frames")
     print(f"Map layers from: {MAPS_DIR}")
 
     # ---------------- figure
-    if args.no_graph:
-        fig, ax = plt.subplots(figsize=(12, 12))
-        ax_graph = None
-    else:
-        fig, (ax, ax_graph) = plt.subplots(1, 2, figsize=(18, 10),
-                                           gridspec_kw={"width_ratios": [2, 1]})
+    fig, ax = plt.subplots(figsize=(12, 12))
     plt.subplots_adjust(bottom=0.2)
 
     # ---------------- map
@@ -123,7 +115,7 @@ def main():
         except Exception as e:  # missing or unreadable layer: fall back to the old view
             print(f"Can't frame on {CROSSING_LAYER} ({e}); showing all trajectories")
             set_extent(ax, df)
-    del df   # frames and counts hold what playback needs
+    del df   # frames hold what playback needs
     draw_basemap(ax, load_basemap())
     layer_handles = draw_project_layers(ax, load_project_layers(args.layers))
     if not args.no_crossings:
@@ -137,14 +129,10 @@ def main():
         add_satellite(ax)
 
     enable_scroll_zoom(ax)
-    legend = category_legend(ax, args.categories)
-    layer_legend(ax, layer_handles, keep=legend)
+    layer_legend(ax, layer_handles)
 
     # ---------------- playback
     player = AnimationPlayer(fig, ax, frames, interval=args.interval, speed=args.speed)
-    player.on_frame(LiveCategoryCounts(legend, args.categories))
-    if ax_graph is not None:
-        player.on_frame(CountGraph(ax_graph, counts, args.categories))
 
     if args.save:
         player.save(args.save, frame=args.frame, dpi=120)

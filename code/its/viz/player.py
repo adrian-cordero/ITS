@@ -127,7 +127,8 @@ class AnimationPlayer:
         self._cursor = cursor
 
     def _setup_controls(self):
-        slider_ax = self.fig.add_axes([0.15, 0.08, 0.6, 0.03])
+        cm = 1 / 2.54 / self.fig.get_figheight()   # 1 cm as a fraction of the figure height
+        slider_ax = self.fig.add_axes([0.15, 0.08 - cm, 0.6, 0.03])
         self.slider = Slider(slider_ax, "Time", 0, max(len(self.frames) - 1, 1),
                              valinit=0, valstep=1)
         self.slider.on_changed(self._slider_changed)
