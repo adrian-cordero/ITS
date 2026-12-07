@@ -2,8 +2,17 @@
 Group length, elongation, speed and acceleration of the queue discharges (results of
 detect_queue_events.py, all parts).
 
-    python code/scripts/graph_maker.py              # one window + the 3D figure
-    python code/scripts/graph_maker.py --separate   # every figure in its own window
+    python code/scripts/graph_maker.py                          # all graphs
+    python code/scripts/graph_maker.py --graphs by-size          # only the crossing summary
+    python code/scripts/graph_maker.py --graphs main 3d          # main window and 3D figure
+    python code/scripts/graph_maker.py --separate                # main window split up
+
+--graphs picks the graphs (default: all of them):
+    main      the main window (--separate: its figures in separate windows)
+    3d        length over time in 3D
+    by-size   crossing time and group size by number of cyclists, per crossing
+Only main needs the speed and acceleration from the bicycle file, so the
+others start faster on their own.
 
 The main window has three columns:
     left    average and maximum group length scatters (m)
@@ -14,6 +23,12 @@ The main window has three columns:
             acceleration of every queue member
 The 3D length-over-time figure has its own window. All are linked to one
 discharge filter (its.viz.discharge_filter).
+
+A last window, "Crossing time and group size by number of cyclists", has
+per crossing and number of cyclists the average and the maximum crossing
+time (release -> last member at the end line) and group length
+(longitudinal, transversal); the table is printed too. Click its legend
+entries (a crossing, average or max) to show or hide those lines.
 """
 
 import argparse
@@ -22,6 +37,7 @@ import _bootstrap  # noqa: F401
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+import mplcursors
 from scipy.interpolate import interp1d
 from scipy.spatial import ConvexHull
 from shapely.geometry import Polygon
@@ -32,8 +48,11 @@ from its.trajectories import add_kinematics, load_parts
 from its.viz.discharge_filter import DischargeFilter
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+GRAPHS = ("main", "3d", "by-size")
+p.add_argument("--graphs", nargs="+", choices=GRAPHS, default=list(GRAPHS), metavar="GRAPH",
+               help=f"graphs to make: {', '.join(GRAPHS)} (default: all)")
 p.add_argument("--separate", action="store_true",
-               help="every figure in its own window instead of one window (e.g. to save them)")
+               help="the main window's figures each in their own window (e.g. to save them)")
 args = p.parse_args()
 
 
@@ -237,18 +256,20 @@ length_series = [(did, None, g["time"] - release[did], g)
 #Acceleration over time per queue member [accel(t), accel_long(t), release -> end line]
 # From the bicycle file (the dataset's velocity and acceleration, 12.5 Hz), not from
 # the line passes: the whole time series, not one value per line.
-traj = load_parts(range(1, N_PARTS + 1), categories=[BICYCLE],
-                  columns=["timestamp", "category", "track_id", *KINEMATIC_SOURCE_COLUMNS])
-traj = traj[traj["track_id"].isin(members["track_id"])]
-traj = add_kinematics(traj)[["track_id", "timestamp", "speed", "accel", "accel_long"]]
-traj_of = dict(tuple(traj.groupby("track_id")))
-
+# Only the main window uses them, so they are only loaded when it is made.
 accel_series = []
-for m in members.itertuples():
-    t0 = release[m.discharge_id]
-    r = traj_of[m.track_id]
-    r = r[(r["timestamp"] >= t0) & (r["timestamp"] <= m.end_time)]
-    accel_series.append((m.discharge_id, (m.track_id, m.queue_position), r["timestamp"] - t0, r))
+if "main" in args.graphs:
+    traj = load_parts(range(1, N_PARTS + 1), categories=[BICYCLE],
+                      columns=["timestamp", "category", "track_id", *KINEMATIC_SOURCE_COLUMNS])
+    traj = traj[traj["track_id"].isin(members["track_id"])]
+    traj = add_kinematics(traj)[["track_id", "timestamp", "speed", "accel", "accel_long"]]
+    traj_of = dict(tuple(traj.groupby("track_id")))
+    for m in members.itertuples():
+        t0 = release[m.discharge_id]
+        r = traj_of[m.track_id]
+        r = r[(r["timestamp"] >= t0) & (r["timestamp"] <= m.end_time)]
+        accel_series.append((m.discharge_id, (m.track_id, m.queue_position),
+                             r["timestamp"] - t0, r))
 
 
 def member_label(did, extra):
@@ -392,11 +413,108 @@ def length_3d():
     filt.add_controls(fig, hover=False)   # 3D: click a line instead of hovering
 
 
-if args.separate:
-    separate_figures()
-else:
-    dashboard()
-length_3d()
+def crossing_time_and_group_size_by_cyclists():
+    """
+    Per crossing and number of cyclists: the average and the maximum of
+      crossing time       release -> the last member reaches the end line (s)
+      longitudinal length the group's spread in the direction of travel (m)
+      transversal length  the group's spread along the start line (m)
+    Each discharge first gets its own mean and max over time (lengths) and its
+    crossing time; "average" is then the mean over the discharges of that
+    crossing and size, "max" the largest. Hover a point for the numbers.
+    """
+    per_discharge = pd.DataFrame({
+        "crossing_id": info.loc[data_out_n.index, "crossing_id"],
+        "n_cyclists": data_out_n,
+        "crossing_time": members.groupby("discharge_id")["end_time"].max()
+                         - release.loc[data_out_n.index],
+        "mean_long": avg_length["length_long"], "max_long": maximum_length["length_long"],
+        "mean_transv": avg_length["length_transv"], "max_transv": maximum_length["length_transv"],
+    })
+    g = per_discharge.groupby(["crossing_id", "n_cyclists"])
+    table = pd.DataFrame({
+        "n_discharges": g.size(),
+        "avg_crossing_time": g["crossing_time"].mean(), "max_crossing_time": g["crossing_time"].max(),
+        "avg_length_long": g["mean_long"].mean(), "max_length_long": g["max_long"].max(),
+        "avg_length_transv": g["mean_transv"].mean(), "max_length_transv": g["max_transv"].max(),
+    }).reset_index()
+    print("\nCrossing time and group size per crossing and number of cyclists:")
+    print(table.round(2).to_string(index=False))
+
+    metrics = [("crossing_time", "Crossing time (s)\nrelease → last at end line"),
+               ("length_long", "Longitudinal length (m)"),
+               ("length_transv", "Transversal length (m)")]
+    crossings = sorted(table["crossing_id"].unique())
+    colors = plt.get_cmap("tab10").colors
+    fig, axes = plt.subplots(1, len(metrics), figsize=(16, 5.5),
+                             num="Crossing time and group size by number of cyclists")
+    fig.subplots_adjust(left=0.05, right=0.88, bottom=0.13, top=0.9, wspace=0.28)
+    artists = {}
+    for ax, (metric, ylabel) in zip(axes, metrics):
+        for k, cid in enumerate(crossings):
+            t = table[table["crossing_id"] == cid]
+            for stat, style in (("avg", dict(ls="-", marker="o")), ("max", dict(ls="--", marker="^"))):
+                line, = ax.plot(t["n_cyclists"], t[f"{stat}_{metric}"], color=colors[k % 10],
+                                **style)
+                artists[line] = (cid, stat, metric, t.reset_index(drop=True))
+        ax.set_xlabel("Number of cyclists")
+        ax.set_ylabel(ylabel)
+        ax.set_xticks(SIZES)
+        ax.grid(alpha=0.3)
+    handles = ([plt.Line2D([], [], color=colors[k % 10], lw=3, label=f"crossing {cid}")
+                for k, cid in enumerate(crossings)]
+               + [plt.Line2D([], [], color="k", ls="-", marker="o", label="average"),
+                  plt.Line2D([], [], color="k", ls="--", marker="^", label="max")])
+    legend = fig.legend(handles=handles, loc="center right", fontsize=9,
+                        title="click to show / hide")
+    fig.suptitle("Crossing time and group size by number of cyclists, per crossing")
+
+    # Legend as a filter: click a crossing, "average" or "max" to show / hide those
+    # lines. A line is shown when both its crossing and its statistic are on.
+    shown = {**{("crossing", cid): True for cid in crossings},
+             ("stat", "avg"): True, ("stat", "max"): True}
+    keys = [("crossing", cid) for cid in crossings] + [("stat", "avg"), ("stat", "max")]
+    entries = {}
+    for key, handle, text in zip(keys, legend.legend_handles, legend.get_texts()):
+        for artist in (handle, text):
+            artist.set_picker(5)
+            entries[artist] = key
+
+    def _toggle(event):
+        key = entries.get(event.artist)
+        if key is None:
+            return
+        shown[key] = not shown[key]
+        for line, (cid, stat, _metric, _t) in artists.items():
+            line.set_visible(shown[("crossing", cid)] and shown[("stat", stat)])
+        for artist, k in entries.items():           # hidden entries are faded
+            artist.set_alpha(1.0 if shown[k] else 0.25)
+        fig.canvas.draw_idle()
+
+    fig.canvas.mpl_connect("pick_event", _toggle)
+
+    cursor = mplcursors.cursor(list(artists), hover=True)
+
+    @cursor.connect("add")
+    def _label(sel):
+        cid, stat, metric, t = artists[sel.artist]
+        row = t.iloc[int(round(sel.index))]
+        unit = "s" if metric == "crossing_time" else "m"
+        sel.annotation.set_text(
+            f"crossing {cid} · {int(row['n_cyclists'])} cyclists\n"
+            f"{stat} {metric.replace('_', ' ')}: {row[f'{stat}_{metric}']:.2f} {unit}\n"
+            f"from {int(row['n_discharges'])} discharge(s)")
+        sel.annotation.get_bbox_patch().set(fc="white", alpha=0.9)
+    fig._keep_cursor = cursor           # keep it alive while the window is open
+    return table
+
+
+if "main" in args.graphs:
+    separate_figures() if args.separate else dashboard()
+if "3d" in args.graphs:
+    length_3d()
+if "by-size" in args.graphs:
+    crossing_time_and_group_size_by_cyclists()
 
 #Show all graphs that have been created up until now
 plt.show()
